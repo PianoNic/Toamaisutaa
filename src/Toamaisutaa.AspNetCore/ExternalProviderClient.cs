@@ -19,6 +19,7 @@ namespace Toamaisutaa.AspNetCore;
 internal sealed class ExternalProviderClient(
     IHttpClientFactory httpClients,
     IOptions<ToamaisutaaExternalLoginOptions> options,
+    IEnumerable<IExternalClientSecretProvider> secretProviders,
     ILogger<ExternalProviderClient> logger)
 {
     private readonly ConcurrentDictionary<string, ConfigurationManager<OpenIdConnectConfiguration>> _configurations = new(StringComparer.Ordinal);
@@ -47,8 +48,10 @@ internal sealed class ExternalProviderClient(
         };
 
         // client_secret_post, which every provider this is written for accepts alongside basic.
-        if (!string.IsNullOrEmpty(provider.ClientSecret))
-            form["client_secret"] = provider.ClientSecret;
+        var secret = await ClientSecretAsync(providerKey, provider, cancellationToken);
+
+        if (!string.IsNullOrEmpty(secret))
+            form["client_secret"] = secret;
 
         using var response = await httpClients.CreateClient(ToamaisutaaDefaults.ExternalLoginHttpClientName)
             .PostAsync(configuration.TokenEndpoint, new FormUrlEncodedContent(form), cancellationToken);
@@ -119,6 +122,17 @@ internal sealed class ExternalProviderClient(
         }
 
         return result.ClaimsIdentity;
+    }
+
+    private async Task<string?> ClientSecretAsync(string providerKey, ToamaisutaaExternalProviderOptions provider, CancellationToken cancellationToken)
+    {
+        foreach (var secretProvider in secretProviders)
+        {
+            if (await secretProvider.GetClientSecretAsync(providerKey, provider, cancellationToken) is { Length: > 0 } generated)
+                return generated;
+        }
+
+        return provider.ClientSecret;
     }
 
     private async Task<TokenValidationResult> ValidateAsync(string providerKey, string idToken, CancellationToken cancellationToken)

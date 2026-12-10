@@ -59,6 +59,8 @@ https://api.example.com/auth/external/{key}/callback
 | `ClientId` | none | The id the provider issued |
 | `ClientSecret` | none | Sent to the token endpoint when set. Leave it out for a public client; PKCE is used either way |
 | `Scopes` | `openid profile email` | Must include `openid` |
+| `ResponseMode` | `Query` | `FormPost` for a provider that answers by form POST, as [Apple](/apple) does. That provider's callback then takes `POST` instead of `GET` |
+| `Apple` | none | `TeamId`, `KeyId` and `PrivateKey`: the client secret is generated from them. See [Sign in with Apple](/apple) |
 | `AllowSignUp` | `false` | Whether a stranger can create an account by signing in here |
 | `RequireVerifiedEmailForSignUp` | `false` | With `AllowSignUp`, create an account only when the provider sent `email_verified` true; otherwise `error=email_not_verified` |
 | `LinkByVerifiedEmail` | `false` | Whether a first sign-in joins the account that already holds its address. See below |

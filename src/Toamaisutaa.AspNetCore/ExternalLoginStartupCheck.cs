@@ -58,6 +58,38 @@ internal sealed partial class ExternalLoginStartupCheck(
 
         if (!provider.Scopes.Contains("openid", StringComparer.Ordinal))
             problems.Add($"{section}:Scopes does not include 'openid', so the provider would return no ID token to sign in with.");
+
+        CheckApple(section, provider, authority, problems);
+    }
+
+    private static void CheckApple(string section, ToamaisutaaExternalProviderOptions provider, Uri? authority, List<string> problems)
+    {
+        var isAppleAuthority = authority is not null && string.Equals(authority.Host, "appleid.apple.com", StringComparison.OrdinalIgnoreCase);
+
+        if (provider.Apple is not { } apple)
+        {
+            if (isAppleAuthority && string.IsNullOrEmpty(provider.ClientSecret))
+                problems.Add($"{section}:Authority is Apple, whose client secret is generated from a key. Set {section}:Apple with TeamId, KeyId and PrivateKey.");
+
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(provider.ClientSecret))
+            problems.Add($"{section}:ClientSecret and {section}:Apple are both set. Apple's secret is generated, so remove ClientSecret.");
+
+        if (string.IsNullOrWhiteSpace(apple.TeamId))
+            problems.Add($"{section}:Apple:TeamId is not set. It is the 10-character Team ID under Membership in the Apple Developer account.");
+
+        if (string.IsNullOrWhiteSpace(apple.KeyId))
+            problems.Add($"{section}:Apple:KeyId is not set. It is the Key ID of the key that has Sign in with Apple enabled.");
+
+        if (string.IsNullOrWhiteSpace(apple.PrivateKey))
+            problems.Add($"{section}:Apple:PrivateKey is not set. It is the text of the downloaded .p8 file.");
+        else if (!AppleClientSecretProvider.IsUsableKey(apple.PrivateKey))
+            problems.Add($"{section}:Apple:PrivateKey is not a PEM-encoded P-256 private key. Use the whole text of the .p8 file, including the BEGIN and END lines.");
+
+        if (AppleClientSecretProvider.Scopes(provider.Scopes).Any(scope => scope is "name" or "email") && provider.ResponseMode != ToamaisutaaExternalResponseMode.FormPost)
+            problems.Add($"{section}:ResponseMode must be FormPost, because Apple only returns the name and email scopes by form post.");
     }
 
     private static void CheckReturnUrls(ToamaisutaaExternalLoginOptions settings, List<string> problems)

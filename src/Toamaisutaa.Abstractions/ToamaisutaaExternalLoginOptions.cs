@@ -81,6 +81,18 @@ public sealed class ToamaisutaaExternalProviderOptions
     public IList<string> Scopes { get; set; } = ["openid", "profile", "email"];
 
     /// <summary>
+    /// How the provider returns the browser to the callback. <see cref="ToamaisutaaExternalResponseMode.Query"/>
+    /// unless the provider insists otherwise; Apple does, once <c>name</c> or <c>email</c> is requested.
+    /// </summary>
+    public ToamaisutaaExternalResponseMode ResponseMode { get; set; } = ToamaisutaaExternalResponseMode.Query;
+
+    /// <summary>
+    /// Set for Sign in with Apple, whose client secret is not a stored string but a short-lived JWT signed
+    /// with a private key. Mutually exclusive with <see cref="ClientSecret"/>.
+    /// </summary>
+    public ToamaisutaaAppleOptions? Apple { get; set; }
+
+    /// <summary>
     /// Off by default. Whether somebody this application has never seen may create an account by
     /// signing in here. Off, only accounts already linked to this provider can use it.
     /// </summary>
@@ -120,4 +132,36 @@ public sealed class ToamaisutaaExternalProviderOptions
     /// claim that address.
     /// </remarks>
     public bool TrustEmailVerified { get; set; }
+}
+
+/// <summary>How an authorization response travels from the provider back to the callback.</summary>
+public enum ToamaisutaaExternalResponseMode
+{
+    /// <summary>A redirect to the callback with <c>code</c> and <c>state</c> in the query string.</summary>
+    Query,
+
+    /// <summary>
+    /// <c>response_mode=form_post</c>: the provider's page posts a form to the callback. The callback then
+    /// accepts <c>POST</c> and no longer <c>GET</c>.
+    /// </summary>
+    FormPost,
+}
+
+/// <summary>
+/// The Apple Developer account values a Sign in with Apple client secret is generated from. The
+/// <see cref="ToamaisutaaExternalProviderOptions.ClientId"/> of the provider is the Services ID.
+/// </summary>
+public sealed class ToamaisutaaAppleOptions
+{
+    /// <summary>The 10-character Team ID, shown under Membership in the Apple Developer account.</summary>
+    public string? TeamId { get; set; }
+
+    /// <summary>The Key ID of the key with Sign in with Apple enabled.</summary>
+    public string? KeyId { get; set; }
+
+    /// <summary>
+    /// The contents of the downloaded <c>AuthKey_XXXX.p8</c> file, as PEM text. Keep it in a secret store;
+    /// <c>\n</c> written as two characters, as environment variables often force, is accepted for a newline.
+    /// </summary>
+    public string? PrivateKey { get; set; }
 }

@@ -75,6 +75,20 @@ public static class ToamaisutaaExternalLoginEndpointExtensions
             .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status429TooManyRequests);
 
+        group.MapPost("/{provider}/callback", CallbackFormAsync)
+            .AllowAnonymous()
+            .AddEndpointFilter<PasswordRateLimitFilter>()
+            .WithName($"{endpointNamePrefix}ToamaisutaaExternalCallbackForm")
+            .WithSummary("Where a provider using `ResponseMode: FormPost` sends the browser back.")
+            .WithDescription(
+                "Not for clients to call. Reads `code`, `state`, `error` and `user` from the posted form, then "
+                + "answers as the GET callback does, with a 303. A provider is served by exactly one of the two: "
+                + "this one when its `ResponseMode` is `FormPost`, GET otherwise.")
+            .Accepts<IFormCollection>("application/x-www-form-urlencoded")
+            .Produces(StatusCodes.Status303SeeOther)
+            .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status429TooManyRequests);
+
         group.MapPost("/exchange", ExchangeAsync)
             .AllowAnonymous()
             .AddEndpointFilter<PasswordRateLimitFilter>()
@@ -175,28 +189,95 @@ public static class ToamaisutaaExternalLoginEndpointExtensions
         return Results.Redirect(authorizationUrl);
     }
 
-    private static async Task<IResult> CallbackAsync(
+    private static Task<IResult> CallbackAsync(
         string provider,
         string? code,
         string? state,
         string? error,
         IOptions<ToamaisutaaExternalLoginOptions> options,
         ExternalLoginService externalLogins,
+        CancellationToken cancellationToken) =>
+        FinishAsync(provider, ToamaisutaaExternalResponseMode.Query, code, state, error, userJson: null, options, externalLogins, cancellationToken);
+
+    /// <summary>
+    /// Read off the form by hand: binding a form parameter would demand an antiforgery token, which a
+    /// provider's page cannot have. No cookie is involved at all - the sign-in is found by the hash of its
+    /// <c>state</c>, a single-use secret only the browser sent to the provider holds - so there is no
+    /// SameSite setting for a cross-site POST to trip over, and nothing for a forged one to ride on.
+    /// </summary>
+    private static async Task<IResult> CallbackFormAsync(
+        string provider,
+        HttpContext context,
+        IOptions<ToamaisutaaExternalLoginOptions> options,
+        ExternalLoginService externalLogins,
         CancellationToken cancellationToken)
     {
-        var returnTo = options.Value.Providers.ContainsKey(provider)
-            ? await externalLogins.CompleteAsync(provider, code, state, error, cancellationToken)
+        IFormCollection form;
+
+        try
+        {
+            if (!context.Request.HasFormContentType)
+                return UnknownSignIn();
+
+            form = await context.Request.ReadFormAsync(cancellationToken);
+        }
+        catch (InvalidDataException)
+        {
+            return UnknownSignIn();
+        }
+
+        return await FinishAsync(
+            provider,
+            ToamaisutaaExternalResponseMode.FormPost,
+            form["code"].ToString(),
+            form["state"].ToString(),
+            form["error"].ToString(),
+            form["user"].ToString(),
+            options,
+            externalLogins,
+            cancellationToken);
+    }
+
+    private static async Task<IResult> FinishAsync(
+        string provider,
+        ToamaisutaaExternalResponseMode arrivedBy,
+        string? code,
+        string? state,
+        string? error,
+        string? userJson,
+        IOptions<ToamaisutaaExternalLoginOptions> options,
+        ExternalLoginService externalLogins,
+        CancellationToken cancellationToken)
+    {
+        // A provider answers the way it was asked to, so the other method is somebody else's request.
+        var returnTo = options.Value.Providers.TryGetValue(provider, out var settings) && settings.ResponseMode == arrivedBy
+            ? await externalLogins.CompleteAsync(provider, code, state, error, userJson, cancellationToken)
             : null;
 
-        return returnTo is null
-            ? Results.Json(
-                new ErrorResponse
-                {
-                    Error = "invalid_request",
-                    ErrorDescription = "This sign-in is unknown, already finished or expired. Start again.",
-                },
-                statusCode: StatusCodes.Status400BadRequest)
-            : Results.Redirect(returnTo);
+        if (returnTo is null)
+            return UnknownSignIn();
+
+        // 303, so the browser follows a POST with a GET whatever it does with a 302.
+        return arrivedBy == ToamaisutaaExternalResponseMode.FormPost ? new SeeOther(returnTo) : Results.Redirect(returnTo);
+    }
+
+    private static IResult UnknownSignIn() =>
+        Results.Json(
+            new ErrorResponse
+            {
+                Error = "invalid_request",
+                ErrorDescription = "This sign-in is unknown, already finished or expired. Start again.",
+            },
+            statusCode: StatusCodes.Status400BadRequest);
+
+    private sealed class SeeOther(string location) : IResult
+    {
+        public Task ExecuteAsync(HttpContext httpContext)
+        {
+            httpContext.Response.StatusCode = StatusCodes.Status303SeeOther;
+            httpContext.Response.Headers.Location = location;
+            return Task.CompletedTask;
+        }
     }
 
     private static async Task<IResult> ExchangeAsync(
