@@ -33,6 +33,12 @@ internal sealed class FakeIdentityProvider(string? tenant = null) : HttpMessageH
 
     public List<IReadOnlyDictionary<string, string>> TokenRequests { get; } = [];
 
+    /// <summary>Replaces the static secret check, for a provider whose secret is generated.</summary>
+    public Func<string?, bool>? AcceptSecret { get; set; }
+
+    /// <summary>When set, the authorization request must ask for exactly this response_mode.</summary>
+    public string? RequiredResponseMode { get; set; }
+
     /// <summary>What the browser does at the provider: signs the user in and comes back with a code.</summary>
     public string Authorize(string authorizationUrl, Person person, Tamper tamper = default)
     {
@@ -44,7 +50,8 @@ internal sealed class FakeIdentityProvider(string? tenant = null) : HttpMessageH
             || query["code_challenge_method"] != "S256"
             || string.IsNullOrEmpty(query["code_challenge"])
             || string.IsNullOrEmpty(query["nonce"])
-            || string.IsNullOrEmpty(query["state"]))
+            || string.IsNullOrEmpty(query["state"])
+            || (RequiredResponseMode is not null && query["response_mode"] != RequiredResponseMode))
         {
             throw new InvalidOperationException($"Not an authorization request this provider would accept: {authorizationUrl}");
         }
@@ -121,7 +128,7 @@ internal sealed class FakeIdentityProvider(string? tenant = null) : HttpMessageH
 
         if (form.GetValueOrDefault("grant_type") != "authorization_code"
             || form.GetValueOrDefault("client_id") != ClientId
-            || form.GetValueOrDefault("client_secret") != ClientSecret
+            || !(AcceptSecret?.Invoke(form.GetValueOrDefault("client_secret")) ?? form.GetValueOrDefault("client_secret") == ClientSecret)
             || form.GetValueOrDefault("redirect_uri") != grant.RedirectUri)
         {
             return Error("invalid_client");
@@ -146,14 +153,24 @@ internal sealed class FakeIdentityProvider(string? tenant = null) : HttpMessageH
         {
             new("sub", person.Subject),
             new("nonce", grant.Nonce),
-            new("name", person.Name ?? person.Subject),
-            new("preferred_username", person.Subject),
         };
+
+        // Apple's tokens carry neither: the name travels beside the token, and nothing is a handle.
+        if (!person.StringBooleans)
+        {
+            claims.Add(new Claim("name", person.Name ?? person.Subject));
+            claims.Add(new Claim("preferred_username", person.Subject));
+        }
 
         if (person.Email is not null)
         {
             claims.Add(new Claim("email", person.Email));
-            claims.Add(new Claim("email_verified", person.EmailVerified ? "true" : "false", ClaimValueTypes.Boolean));
+
+            // Apple sends its booleans as strings, which a relying party that expects JSON booleans misreads.
+            claims.Add(new Claim("email_verified", person.EmailVerified ? "true" : "false", person.StringBooleans ? ClaimValueTypes.String : ClaimValueTypes.Boolean));
+
+            if (person.StringBooleans)
+                claims.Add(new Claim("is_private_email", person.Email.EndsWith("@privaterelay.appleid.com", StringComparison.Ordinal) ? "true" : "false"));
         }
 
         if (tenant is not null)
@@ -188,7 +205,7 @@ internal sealed class FakeIdentityProvider(string? tenant = null) : HttpMessageH
     private sealed record Grant(Person Person, Tamper Tamper, string RedirectUri, string CodeChallenge, string Nonce);
 }
 
-internal sealed record Person(string Subject, string? Email = null, bool EmailVerified = true, string? Name = null);
+internal sealed record Person(string Subject, string? Email = null, bool EmailVerified = true, string? Name = null, bool StringBooleans = false);
 
 /// <summary>Ways a token can be wrong that a relying party has to notice.</summary>
 internal readonly record struct Tamper

@@ -64,17 +64,23 @@ internal sealed class ExternalLoginService(
             },
             cancellationToken);
 
-        return QueryHelpers.AddQueryString(configuration.AuthorizationEndpoint, new Dictionary<string, string?>
+        var parameters = new Dictionary<string, string?>
         {
             ["response_type"] = "code",
             ["client_id"] = settings.ClientId,
             ["redirect_uri"] = start.RedirectUri,
-            ["scope"] = string.Join(' ', settings.Scopes),
+            ["scope"] = string.Join(' ', settings.Apple is null ? settings.Scopes : AppleClientSecretProvider.Scopes(settings.Scopes)),
             ["state"] = state,
             ["nonce"] = nonce,
             ["code_challenge"] = Challenge(verifier),
             ["code_challenge_method"] = "S256",
-        });
+        };
+
+        // Only when asked for: the default is the one every provider supports.
+        if (settings.ResponseMode == ToamaisutaaExternalResponseMode.FormPost)
+            parameters["response_mode"] = "form_post";
+
+        return QueryHelpers.AddQueryString(configuration.AuthorizationEndpoint, parameters);
     }
 
     /// <summary>
@@ -86,6 +92,7 @@ internal sealed class ExternalLoginService(
         string? code,
         string? state,
         string? error,
+        string? userJson,
         CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow();
@@ -126,6 +133,11 @@ internal sealed class ExternalLoginService(
             return Return(request, ("error", "external_login_failed"));
 
         var profile = mapper.Map(new ClaimsPrincipal(identity));
+
+        // Apple sends the name beside the token, unsigned, on the first sign-in only. It names the
+        // account and nothing else: the address and every decision about it still come from the token.
+        if (AppleUserName.Read(userJson) is { } name && (profile.DisplayName is null || profile.DisplayName == profile.Email))
+            profile = profile with { DisplayName = name };
 
         return request.LinkUserId is { } linkUserId
             ? await LinkAsync(request, linkUserId, profile, now, cancellationToken)

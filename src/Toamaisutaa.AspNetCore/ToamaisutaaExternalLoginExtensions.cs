@@ -60,6 +60,7 @@ public static class ToamaisutaaExternalLoginExtensions
         services.TryAddScoped<LocalSessionIssuer>();
 
         services.AddHttpClient(ToamaisutaaDefaults.ExternalLoginHttpClientName);
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IExternalClientSecretProvider, AppleClientSecretProvider>());
         services.TryAddSingleton<ExternalProviderClient>();
         services.TryAddScoped<ExternalLoginService>();
 
