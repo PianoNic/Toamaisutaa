@@ -49,6 +49,19 @@ public sealed class ToamaisutaaLocalLoginOptions
     /// in again. Rotation alone never ends a session that is used regularly.</summary>
     public TimeSpan RefreshTokenAbsoluteLifetime { get; set; } = TimeSpan.FromDays(90);
 
+    /// <summary>How long after a rotation the token it replaced is still accepted in place of its
+    /// replacement, as long as that replacement has never been used. Zero, the default, keeps reuse
+    /// detection strict.</summary>
+    /// <remarks>
+    /// Covers a refresh whose answer never arrived - a page reloaded or navigated away mid-request, a
+    /// dropped connection. The client still holds the token it just exchanged, and without a grace
+    /// period its next refresh reads as reuse and ends the session. Within the window the replacement
+    /// is rotated instead and a fresh pair issued in the same family. The cost is that a stolen token
+    /// replayed within the window, before its owner refreshes again, is accepted rather than caught,
+    /// so keep it to seconds.
+    /// </remarks>
+    public TimeSpan RefreshTokenReuseGracePeriod { get; set; } = TimeSpan.Zero;
+
     /// <summary>PBKDF2-HMAC-SHA256 iterations. The OWASP figure, and the floor that startup
     /// validation enforces.</summary>
     public int Pbkdf2Iterations { get; set; } = 600_000;
