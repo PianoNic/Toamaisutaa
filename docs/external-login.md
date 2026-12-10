@@ -144,6 +144,34 @@ What can come back on the return URL instead of `code`:
 
 `state`, if you sent one, comes back untouched on every answer.
 
+## Deciding who may sign up
+
+`AllowSignUp` is per provider and says nothing about the request. To refuse new accounts for a reason
+only your application knows, such as the caller's network, register an `IExternalSignUpGate`:
+
+```csharp
+builder.Services.AddSingleton<IExternalSignUpGate, SwissNetworksOnly>();
+
+sealed class SwissNetworksOnly(IGeoLookup geo) : IExternalSignUpGate
+{
+    public ValueTask<ExternalSignUpDecision> DecideAsync(
+        HttpContext context, string providerKey, ExternalUserProfile profile, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(geo.IsSwiss(context.Connection.RemoteIpAddress)
+            ? ExternalSignUpDecision.Allow()
+            : ExternalSignUpDecision.Deny("Creating an account is only possible from Switzerland."));
+}
+```
+
+It is asked once, right before a new account is created from an external identity, and after the
+token is validated and `AllowSignUp` and `RequireVerifiedEmailForSignUp` have passed. It is **not**
+asked for a returning user, for a first sign-in that joins an existing account through
+`LinkByVerifiedEmail`, or when a signed-in user links a provider, so those keep working while sign-up
+is closed. With none registered, sign-up is whatever `AllowSignUp` says.
+
+On a refusal no account is created and the browser comes back to the return URL with
+`error=sign_up_refused` and `error_description=<your message>` (and the client's `state`). The message
+is shown to a person, so keep it plain and short; it is cut at 200 characters.
+
 ## What the tokens say
 
 `amr` is `["fed"]`, or `["fed", "otp", "mfa"]` after a second factor here. Nothing the provider said

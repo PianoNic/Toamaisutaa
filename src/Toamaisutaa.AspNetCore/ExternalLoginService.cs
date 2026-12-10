@@ -2,6 +2,7 @@ using System.Buffers.Text;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -88,6 +89,7 @@ internal sealed class ExternalLoginService(
     /// begun here, in which case there is nowhere it is safe to send it.
     /// </summary>
     internal async Task<string?> CompleteAsync(
+        HttpContext context,
         string providerKey,
         string? code,
         string? state,
@@ -141,7 +143,7 @@ internal sealed class ExternalLoginService(
 
         return request.LinkUserId is { } linkUserId
             ? await LinkAsync(request, linkUserId, profile, now, cancellationToken)
-            : await SignInAsync(request, profile, now, cancellationToken);
+            : await SignInAsync(context, request, profile, now, cancellationToken);
     }
 
     internal async Task<SignInResult> ExchangeAsync(ExternalLoginExchange exchange, CancellationToken cancellationToken)
@@ -312,6 +314,7 @@ internal sealed class ExternalLoginService(
     }
 
     private async Task<string> SignInAsync(
+        HttpContext context,
         ToamaisutaaExternalLoginRequest request,
         ExternalUserProfile profile,
         DateTimeOffset now,
@@ -354,6 +357,11 @@ internal sealed class ExternalLoginService(
             {
                 logger.LogInformation("External sign-up through {ProviderKey} refused: the provider did not verify the address.", providerKey);
                 return Return(request, ("error", "email_not_verified"));
+            }
+            else if (await RefusalAsync(context, providerKey, profile, cancellationToken) is { } refusal)
+            {
+                logger.LogInformation("External sign-up through {ProviderKey} refused by the sign-up gate.", providerKey);
+                return Return(request, ("error", "sign_up_refused"), refusal);
             }
             else
             {
@@ -521,9 +529,28 @@ internal sealed class ExternalLoginService(
         return new SignInResult { Outcome = outcome };
     }
 
-    private static string Return(ToamaisutaaExternalLoginRequest request, (string Name, string Value) result)
+    /// <summary>The gate's message when it says no; null when it says yes or there is none.</summary>
+    private async Task<string?> RefusalAsync(HttpContext context, string providerKey, ExternalUserProfile profile, CancellationToken cancellationToken)
+    {
+        if (provider.GetService<IExternalSignUpGate>() is not { } gate)
+            return null;
+
+        var decision = await gate.DecideAsync(context, providerKey, profile, cancellationToken);
+
+        if (decision.Allowed)
+            return null;
+
+        // It rides in a URL the browser follows, so it is kept to a sentence.
+        var message = decision.Message!.Trim();
+        return message.Length > 200 ? message[..200] : message;
+    }
+
+    private static string Return(ToamaisutaaExternalLoginRequest request, (string Name, string Value) result, string? description = null)
     {
         var parameters = new Dictionary<string, string?> { [result.Name] = result.Value };
+
+        if (description is not null)
+            parameters["error_description"] = description;
 
         if (request.ClientState is not null)
             parameters["state"] = request.ClientState;

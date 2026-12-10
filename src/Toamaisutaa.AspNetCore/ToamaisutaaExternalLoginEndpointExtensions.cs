@@ -57,7 +57,8 @@ public static class ToamaisutaaExternalLoginEndpointExtensions
                 + "`codeChallenge`, the base64url SHA-256 of a random verifier the client keeps; "
                 + "`codeChallengeMethod=S256`; and optionally `state`, handed back untouched.\n\n"
                 + "The browser comes back to `returnUrl` with `code`, to exchange at `/exchange` with the verifier, "
-                + "or with `error`: `access_denied`, `account_exists`, `account_not_found` or `external_login_failed`.")
+                + "or with `error`: `access_denied`, `account_exists`, `account_not_found`, `email_not_verified`, "
+                + "`sign_up_refused` (with an `error_description` to show) or `external_login_failed`.")
             .Produces(StatusCodes.Status302Found)
             .Produces<ValidationErrorResponse>(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status404NotFound)
@@ -194,10 +195,11 @@ public static class ToamaisutaaExternalLoginEndpointExtensions
         string? code,
         string? state,
         string? error,
+        HttpContext context,
         IOptions<ToamaisutaaExternalLoginOptions> options,
         ExternalLoginService externalLogins,
         CancellationToken cancellationToken) =>
-        FinishAsync(provider, ToamaisutaaExternalResponseMode.Query, code, state, error, userJson: null, options, externalLogins, cancellationToken);
+        FinishAsync(context, provider, ToamaisutaaExternalResponseMode.Query, code, state, error, userJson: null, options, externalLogins, cancellationToken);
 
     /// <summary>
     /// Read off the form by hand: binding a form parameter would demand an antiforgery token, which a
@@ -227,6 +229,7 @@ public static class ToamaisutaaExternalLoginEndpointExtensions
         }
 
         return await FinishAsync(
+            context,
             provider,
             ToamaisutaaExternalResponseMode.FormPost,
             form["code"].ToString(),
@@ -239,6 +242,7 @@ public static class ToamaisutaaExternalLoginEndpointExtensions
     }
 
     private static async Task<IResult> FinishAsync(
+        HttpContext context,
         string provider,
         ToamaisutaaExternalResponseMode arrivedBy,
         string? code,
@@ -251,7 +255,7 @@ public static class ToamaisutaaExternalLoginEndpointExtensions
     {
         // A provider answers the way it was asked to, so the other method is somebody else's request.
         var returnTo = options.Value.Providers.TryGetValue(provider, out var settings) && settings.ResponseMode == arrivedBy
-            ? await externalLogins.CompleteAsync(provider, code, state, error, userJson, cancellationToken)
+            ? await externalLogins.CompleteAsync(context, provider, code, state, error, userJson, cancellationToken)
             : null;
 
         if (returnTo is null)

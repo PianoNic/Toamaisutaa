@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
@@ -752,6 +753,141 @@ public class ExternalLoginHttpTests
 
         var thrown = await Assert.That(started).Throws<InvalidOperationException>();
         await Assert.That(thrown!.Message).Contains("must be https");
+    }
+
+    [Test]
+    public async Task The_sign_up_gate_is_asked_once_before_a_new_account_is_created()
+    {
+        var gate = new RecordingGate();
+        var idp = new FakeIdentityProvider();
+        await using var app = await StartAsync(idp, configureServices: services => services.AddSingleton<IExternalSignUpGate>(gate));
+
+        await SignInAsync(app, idp, new Person("alice-at-idp", "alice@idp.test", EmailVerified: true));
+
+        var asked = gate.Asked.Single();
+
+        await Assert.That(asked.ProviderKey).IsEqualTo(Provider);
+        await Assert.That(asked.Profile.Email).IsEqualTo("alice@idp.test");
+        await Assert.That(asked.Profile.EmailVerified).IsEqualTo(true);
+        await Assert.That(asked.Path).IsEqualTo($"/auth/external/{Provider}/callback");
+    }
+
+    [Test]
+    public async Task A_refused_sign_up_creates_no_account_and_says_why_through_the_return_url()
+    {
+        var gate = new RecordingGate { Refuse = "Sign-up is not available from your network." };
+        var idp = new FakeIdentityProvider();
+        await using var app = await StartAsync(idp, configureServices: services => services.AddSingleton<IExternalSignUpGate>(gate));
+
+        var returned = await ReturnAsync(app, idp, new Person("alice-at-idp", "alice@idp.test"), NewVerifier(), state: "opaque-123");
+
+        await Assert.That(Query(returned, "error")).IsEqualTo("sign_up_refused");
+        await Assert.That(Query(returned, "error_description")).IsEqualTo("Sign-up is not available from your network.");
+        await Assert.That(Query(returned, "state")).IsEqualTo("opaque-123");
+        await Assert.That(Query(returned, "code")).IsNull();
+
+        await using var scope = app.Services.CreateAsyncScope();
+        await Assert.That(await scope.ServiceProvider.GetRequiredService<IUserStore>().FindByEmailAsync("alice@idp.test")).IsNull();
+    }
+
+    [Test]
+    public async Task A_returning_user_is_never_put_to_the_gate()
+    {
+        var gate = new RecordingGate();
+        var idp = new FakeIdentityProvider();
+        await using var app = await StartAsync(idp, configureServices: services => services.AddSingleton<IExternalSignUpGate>(gate));
+
+        await SignInAsync(app, idp, new Person("alice-at-idp", "alice@idp.test"));
+        gate.Refuse = "No.";
+
+        var again = await SignInAsync(app, idp, new Person("alice-at-idp", "alice@idp.test"));
+
+        await Assert.That(again.Has("access_token")).IsTrue();
+        await Assert.That(gate.Asked.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Joining_an_existing_account_by_its_verified_address_is_not_a_sign_up()
+    {
+        var gate = new RecordingGate { Refuse = "No." };
+        var idp = new FakeIdentityProvider();
+        await using var app = await StartAsync(
+            idp,
+            settings => settings[$"ExternalLogin:Providers:{Provider}:LinkByVerifiedEmail"] = "true",
+            services => services.AddSingleton<IExternalSignUpGate>(gate));
+        var owner = await Account.RegisterAsync(app, "owner");
+
+        var body = await SignInAsync(app, idp, new Person("owner-at-idp", owner.Email, EmailVerified: true));
+
+        await Assert.That(body.Has("access_token")).IsTrue();
+        await Assert.That(gate.Asked).IsEmpty();
+    }
+
+    [Test]
+    public async Task Linking_a_provider_to_a_signed_in_account_is_not_a_sign_up()
+    {
+        var gate = new RecordingGate { Refuse = "No." };
+        var idp = new FakeIdentityProvider();
+        await using var app = await StartAsync(idp, configureServices: services => services.AddSingleton<IExternalSignUpGate>(gate));
+        var account = await Account.RegisterAsync(app);
+
+        var returned = await LinkAsync(app, idp, account, new Person("ada-at-idp"), new { returnUrl = ReturnUrl, currentPassword = account.Password });
+
+        await Assert.That(Query(returned, "linked")).IsEqualTo(Provider);
+        await Assert.That(gate.Asked).IsEmpty();
+    }
+
+    [Test]
+    public async Task The_gate_is_not_asked_when_the_providers_own_settings_already_refuse()
+    {
+        var gate = new RecordingGate();
+        var idp = new FakeIdentityProvider();
+        await using var app = await StartAsync(
+            idp,
+            settings =>
+            {
+                settings[$"ExternalLogin:Providers:{Provider}:RequireVerifiedEmailForSignUp"] = "true";
+                settings[$"ExternalLogin:Providers:second:AllowSignUp"] = "false";
+            },
+            services => services.AddSingleton<IExternalSignUpGate>(gate));
+
+        var unverified = await ReturnAsync(app, idp, new Person("alice-at-idp", "alice@idp.test", EmailVerified: false), NewVerifier());
+
+        await Assert.That(Query(unverified, "error")).IsEqualTo("email_not_verified");
+        await Assert.That(gate.Asked).IsEmpty();
+    }
+
+    /// <summary>A hidden Apple address is a verified address like any other, to the checks and to the gate.</summary>
+    [Test]
+    public async Task An_apple_private_relay_address_passes_the_verified_address_rule_and_reaches_the_gate()
+    {
+        var gate = new RecordingGate();
+        var idp = new FakeIdentityProvider();
+        await using var app = await StartAsync(
+            idp,
+            settings => settings[$"ExternalLogin:Providers:{Provider}:RequireVerifiedEmailForSignUp"] = "true",
+            services => services.AddSingleton<IExternalSignUpGate>(gate));
+
+        var body = await SignInAsync(app, idp, new Person("apple-sub", "x1y2z3@privaterelay.appleid.com", EmailVerified: true, StringBooleans: true));
+
+        await Assert.That(body.Has("access_token")).IsTrue();
+        await Assert.That(gate.Asked.Single().Profile.Email).IsEqualTo("x1y2z3@privaterelay.appleid.com");
+        await Assert.That(gate.Asked.Single().Profile.EmailVerified).IsEqualTo(true);
+    }
+
+    private sealed class RecordingGate : IExternalSignUpGate
+    {
+        public List<(string ProviderKey, ExternalUserProfile Profile, string Path)> Asked { get; } = [];
+
+        public string? Refuse { get; set; }
+
+        public ValueTask<ExternalSignUpDecision> DecideAsync(HttpContext context, string providerKey, ExternalUserProfile profile, CancellationToken cancellationToken)
+        {
+            lock (Asked)
+                Asked.Add((providerKey, profile, context.Request.Path.Value!));
+
+            return ValueTask.FromResult(Refuse is null ? ExternalSignUpDecision.Allow() : ExternalSignUpDecision.Deny(Refuse));
+        }
     }
 
     private static async Task RefusedAsync(Tamper tamper)
