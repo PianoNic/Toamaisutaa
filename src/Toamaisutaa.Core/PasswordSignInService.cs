@@ -985,7 +985,20 @@ internal sealed class PasswordSignInService(
             return Failed(SignInOutcome.InvalidRefreshToken);
 
         if (stored.RotatedAt is not null)
-            return await RefuseReusedAsync(stored, now, cancellationToken);
+        {
+            if (await UnusedReplacementWithinGraceAsync(stored, now, cancellationToken) is not { } replacement)
+                return await RefuseReusedAsync(stored, now, cancellationToken);
+
+            logger.LogInformation(
+                "Refresh token {TokenId} for user {UserId} came back {Elapsed} after it was rotated, before its "
+                + "replacement was used; rotating the replacement in its place under LocalLogin:RefreshTokenReuseGracePeriod.",
+                stored.Id,
+                stored.UserId,
+                now - stored.RotatedAt.Value);
+
+            // Every check below, the conditional rotation included, now applies to the replacement.
+            stored = replacement;
+        }
 
         if (stored.RevokedAt is not null)
             return Failed(SignInOutcome.RefreshTokenRevoked);
@@ -1092,6 +1105,25 @@ internal sealed class PasswordSignInService(
         }
 
         return issued;
+    }
+
+    /// <summary>
+    /// The live row a rotated token was replaced by, when it was rotated within the grace period and that
+    /// replacement has never been used: its client most likely never received the answer.
+    /// </summary>
+    private async Task<ToamaisutaaRefreshToken?> UnusedReplacementWithinGraceAsync(
+        ToamaisutaaRefreshToken rotated,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var grace = options.Value.RefreshTokenReuseGracePeriod;
+        if (grace <= TimeSpan.Zero || rotated.RevokedAt is not null || now - rotated.RotatedAt!.Value > grace)
+            return null;
+
+        // A rotation issues the replacement in the same instant it retires the old token. Had the
+        // replacement been used, the family's live row would be one issued later.
+        var live = await refreshTokens.FindLiveByFamilyAsync(rotated.FamilyId, cancellationToken);
+        return live is not null && live.CreatedAt == rotated.RotatedAt ? live : null;
     }
 
     /// <summary>Empty is how families issued before methods were recorded read, and they were all passwords.</summary>

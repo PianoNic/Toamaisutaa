@@ -202,6 +202,72 @@ public class PasswordSignInServiceTests
     }
 
     [Test]
+    public async Task WithinTheGracePeriodARotatedTokenStandsInForItsUnusedReplacement()
+    {
+        var harness = PasswordHarness.Create();
+        harness.Options.RefreshTokenReuseGracePeriod = TimeSpan.FromSeconds(30);
+        await harness.RegisterAsync();
+
+        var first = (await harness.SignInAsync("pianonic", Password)).Tokens!;
+        var family = harness.Passwords.RefreshTokens[^1].FamilyId;
+
+        // The answer to this refresh is lost: the client keeps presenting the token it exchanged.
+        harness.Clock.Now = harness.Clock.Now.AddSeconds(1);
+        await harness.SignIn.RefreshAsync(first.RefreshToken);
+
+        harness.Clock.Now = harness.Clock.Now.AddSeconds(5);
+        var retried = await harness.SignIn.RefreshAsync(first.RefreshToken);
+
+        await Assert.That(retried.Outcome).IsEqualTo(SignInOutcome.Succeeded);
+
+        harness.Clock.Now = harness.Clock.Now.AddMinutes(10);
+        var next = await harness.SignIn.RefreshAsync(retried.Tokens!.RefreshToken);
+        await Assert.That(next.Outcome).IsEqualTo(SignInOutcome.Succeeded);
+
+        var chain = harness.Passwords.RefreshTokens.Where(token => token.FamilyId == family).ToList();
+        await Assert.That(chain.Count).IsEqualTo(4);
+        await Assert.That(chain.Any(token => token.RevokedAt is not null)).IsFalse();
+    }
+
+    [Test]
+    public async Task WithinTheGracePeriodATokenWhoseReplacementWasUsedIsStillReuse()
+    {
+        var harness = PasswordHarness.Create();
+        harness.Options.RefreshTokenReuseGracePeriod = TimeSpan.FromSeconds(30);
+        await harness.RegisterAsync();
+
+        var first = (await harness.SignInAsync("pianonic", Password)).Tokens!;
+        harness.Clock.Now = harness.Clock.Now.AddSeconds(1);
+        var second = (await harness.SignIn.RefreshAsync(first.RefreshToken)).Tokens!;
+        harness.Clock.Now = harness.Clock.Now.AddSeconds(1);
+        var third = (await harness.SignIn.RefreshAsync(second.RefreshToken)).Tokens!;
+
+        harness.Clock.Now = harness.Clock.Now.AddSeconds(1);
+        var reuse = await harness.SignIn.RefreshAsync(first.RefreshToken);
+
+        await Assert.That(reuse.Outcome).IsEqualTo(SignInOutcome.RefreshTokenReused);
+        var afterwards = await harness.SignIn.RefreshAsync(third.RefreshToken);
+        await Assert.That(afterwards.Outcome).IsEqualTo(SignInOutcome.RefreshTokenRevoked);
+    }
+
+    [Test]
+    public async Task PastTheGracePeriodARotatedTokenIsReuse()
+    {
+        var harness = PasswordHarness.Create();
+        harness.Options.RefreshTokenReuseGracePeriod = TimeSpan.FromSeconds(30);
+        await harness.RegisterAsync();
+
+        var first = (await harness.SignInAsync("pianonic", Password)).Tokens!;
+        harness.Clock.Now = harness.Clock.Now.AddSeconds(1);
+        await harness.SignIn.RefreshAsync(first.RefreshToken);
+
+        harness.Clock.Now = harness.Clock.Now.AddSeconds(31);
+        var late = await harness.SignIn.RefreshAsync(first.RefreshToken);
+
+        await Assert.That(late.Outcome).IsEqualTo(SignInOutcome.RefreshTokenReused);
+    }
+
+    [Test]
     public async Task AnUnknownRefreshTokenIsRefused()
     {
         var harness = PasswordHarness.Create();

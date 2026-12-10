@@ -406,6 +406,14 @@ Stored hashed, never in the clear, and rotated on every use. Presenting a token 
 been rotated proves two parties hold the chain, so the whole family is revoked and the event is
 logged loudly - the standard mitigation for a stolen refresh token.
 
+A refresh whose answer never arrives - a page reloaded mid-request, a dropped connection - leaves the
+client holding the token it just exchanged, and its next refresh looks exactly like reuse. Single-page
+apps hit this on ordinary reloads. `RefreshTokenReuseGracePeriod` (off by default) accepts such a
+token for a few seconds after its rotation, as long as its replacement has never been used: the
+replacement is rotated in its place and the family carries on. Anything else is still reuse. A token
+stolen and replayed inside the window, before its owner refreshes again, is accepted, which is the
+price; keep the window to seconds, as Okta and Auth0 do with theirs.
+
 Rotation alone would keep a session alive forever, so a chain also has an absolute lifetime
 (`RefreshTokenAbsoluteLifetime`, 90 days) measured from the sign-in that started it.
 
@@ -468,6 +476,7 @@ hands you - rather than expecting to construct one.
 | `LocalLogin:CheckSecurityStampOnEveryRequest` | `false` | Refuses a local token issued before a credential changed on every request, not only on admin endpoints. One read per request |
 | `LocalLogin:RefreshTokenLifetime` | `14.00:00:00` | |
 | `LocalLogin:RefreshTokenAbsoluteLifetime` | `90.00:00:00` | How long a rotating chain may live |
+| `LocalLogin:RefreshTokenReuseGracePeriod` | `00:00:00` | How long a rotated token still stands in for an unused replacement |
 | `LocalLogin:Pbkdf2Iterations` | `600000` | Startup floor; `50000000` is the ceiling a stored row may name |
 | `LocalLogin:SaltSizeBytes` / `HashSizeBytes` | `16` / `32` | Startup floor; `HashSizeBytes` has a ceiling of `1024` |
 | `LocalLogin:Pepper` / `PepperVersion` / `RetiredPeppers` | none / `1` / empty | See [password hashing](/password-hashing#a-pepper-is-available-and-off-by-default) |
