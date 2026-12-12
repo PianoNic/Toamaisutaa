@@ -43,7 +43,55 @@ public class ProfileComparerTests
     [Test]
     public async Task ADifferentPictureIsAChange()
     {
-        await Assert.That(ProfileComparer.HasChanges(User(), Profile() with { PictureUrl = null })).IsTrue();
+        await Assert.That(ProfileComparer.HasChanges(User(), Profile() with { PictureUrl = "https://example.com/new.png" })).IsTrue();
+    }
+
+    [Test]
+    public async Task AClaimTheTokenLeftOutIsNotAChange()
+    {
+        var empty = new ExternalUserProfile { Subject = "abc-123" };
+
+        await Assert.That(ProfileComparer.HasChanges(User(), empty)).IsFalse();
+    }
+
+    [Test]
+    public async Task KeepStoredNeverWritesABlankOverAStoredValue()
+    {
+        var merged = ProfileComparer.KeepStored(User(), new ExternalUserProfile { Subject = "abc-123", Email = "  " });
+
+        await Assert.That(merged.UserName).IsEqualTo("pianonic");
+        await Assert.That(merged.Email).IsEqualTo("nic@example.com");
+        await Assert.That(merged.DisplayName).IsEqualTo("Niclas");
+        await Assert.That(merged.PictureUrl).IsEqualTo("https://example.com/avatar.png");
+    }
+
+    [Test]
+    public async Task KeepStoredTakesWhatTheTokenSent()
+    {
+        var merged = ProfileComparer.KeepStored(User(), Profile() with { Email = "new@example.com", DisplayName = "Niclas E." });
+
+        await Assert.That(merged.Email).IsEqualTo("new@example.com");
+        await Assert.That(merged.DisplayName).IsEqualTo("Niclas E.");
+    }
+
+    [Test]
+    public async Task AFallbackDisplayNameDoesNotReplaceARealOne()
+    {
+        // No name claim: the mapper fell back to the address.
+        var onlyEmail = new ExternalUserProfile { Subject = "abc-123", Email = "nic@example.com", DisplayName = "nic@example.com" };
+
+        await Assert.That(ProfileComparer.KeepStored(User(), onlyEmail).DisplayName).IsEqualTo("Niclas");
+        await Assert.That(ProfileComparer.HasChanges(User(), onlyEmail)).IsFalse();
+    }
+
+    [Test]
+    public async Task AFallbackDisplayNameStillReplacesAnOlderFallback()
+    {
+        var user = User();
+        user.DisplayName = user.Email;
+        var moved = new ExternalUserProfile { Subject = "abc-123", Email = "new@example.com", DisplayName = "new@example.com" };
+
+        await Assert.That(ProfileComparer.KeepStored(user, moved).DisplayName).IsEqualTo("new@example.com");
     }
 
     [Test]

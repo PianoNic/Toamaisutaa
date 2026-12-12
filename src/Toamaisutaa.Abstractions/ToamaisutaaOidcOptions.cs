@@ -44,6 +44,13 @@ public sealed class ToamaisutaaOidcOptions
     /// they can never satisfy a role requirement.</summary>
     public bool FetchClaimsFromUserInfo { get; set; } = true;
 
+    /// <summary>Also take the standard profile claims (the provisioning claim names for username, email, name and
+    /// picture, plus <c>email_verified</c>, <c>given_name</c> and <c>family_name</c>) from userinfo when the access
+    /// token carries none of them. Pocket ID and others keep the profile out of the access token, so without this a
+    /// provisioned account has no name. Only used with <see cref="FetchClaimsFromUserInfo"/>, and only from an answer
+    /// whose <c>sub</c> matches the token's.</summary>
+    public bool FetchProfileFromUserInfo { get; set; } = true;
+
     public TimeSpan UserInfoCacheDuration { get; set; } = TimeSpan.FromMinutes(5);
 
     /// <summary>Off by default. Turning it on lets the userinfo cache use the application's

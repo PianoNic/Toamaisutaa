@@ -24,11 +24,38 @@ namespace Toamaisutaa.OpenIdConnect;
 internal sealed class UserInfoClaimsEnricher(
     IOptions<ToamaisutaaOidcOptions> options,
     IOptions<ToamaisutaaLocalLoginOptions> localLogin,
+    IOptions<ToamaisutaaProvisioningOptions> provisioning,
     IHttpClientFactory httpClientFactory,
     HybridCache cache,
     ILoggerFactory loggerFactory)
 {
     private readonly ILogger _logger = loggerFactory.CreateLogger("Toamaisutaa.Auth");
+
+    /// <summary>A userinfo answer is a handful of claims; anything this large is not one, and is not read into memory.</summary>
+    internal const int MaxUserInfoBytes = 64 * 1024;
+
+    /// <summary>
+    /// The profile claims taken from userinfo: the ones the claims mapper reads, plus the name parts and email_verified.
+    /// Nothing that vouches for anything (amr, acr, toa_*): those must come from the token the issuer signed.
+    /// </summary>
+    private string[] ProfileClaimTypes
+    {
+        get
+        {
+            var names = provisioning.Value.ClaimNames;
+            return [names.UserName, names.Email, names.DisplayName, names.Picture, "email_verified", "given_name", "family_name"];
+        }
+    }
+
+    /// <summary>The claims whose presence means the token already describes the user.</summary>
+    private string[] IdentifyingClaimTypes
+    {
+        get
+        {
+            var names = provisioning.Value.ClaimNames;
+            return [names.UserName, names.Email, names.DisplayName];
+        }
+    }
 
     public async Task EnrichAsync(TokenValidatedContext context)
     {
@@ -39,7 +66,8 @@ internal sealed class UserInfoClaimsEnricher(
         if (string.Equals(context.SecurityToken?.Issuer, localLogin.Value.Issuer, StringComparison.Ordinal))
             return;
 
-        if (!UserInfoDecision.ShouldFetch(settings.FetchClaimsFromUserInfo, context.Principal, settings.RoleClaim))
+        var profileTypes = settings.FetchProfileFromUserInfo ? IdentifyingClaimTypes : null;
+        if (!UserInfoDecision.ShouldFetch(settings.FetchClaimsFromUserInfo, context.Principal, settings.RoleClaim, profileTypes))
             return;
 
         if (context.Principal?.Identity is not ClaimsIdentity identity)
@@ -53,13 +81,34 @@ internal sealed class UserInfoClaimsEnricher(
         {
             var claims = await FetchAsync(context, accessToken, context.HttpContext.RequestAborted);
 
-            // Only the role claim, which is what userinfo is fetched for. Anything else it returns can be a
-            // profile attribute the user edits, and a toa_2fa_at, amr or toa_stamp among them would vouch
-            // for things the provider never checked.
+            // OIDC Core 5.3.2: an answer about somebody else must not be used at all.
+            var tokenSubject = context.Principal.FindFirst("sub")?.Value ?? context.Principal.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+            var answerSubject = claims.FirstOrDefault(claim => claim.Type == "sub")?.Value;
+            if (answerSubject is not null && !string.Equals(answerSubject, tokenSubject, StringComparison.Ordinal))
+            {
+                _logger.LogWarning("userinfo answered for a different subject; deciding on the token's own claims.");
+                return;
+            }
+
+            // The role claim, which is what userinfo is fetched for. A toa_2fa_at, amr or toa_stamp among the rest
+            // would vouch for things the provider never checked, so nothing else is taken over blindly.
             foreach (var claim in claims)
             {
                 if (string.Equals(claim.Type, settings.RoleClaim, StringComparison.Ordinal) && !identity.HasClaim(claim.Type, claim.Value))
                     identity.AddClaim(new Claim(claim.Type, claim.Value));
+            }
+
+            // And the profile, when the token has none: only the listed types, only types the token doesn't carry,
+            // and only from an answer that names this subject (a role-only answer may omit sub; a profile may not).
+            if (profileTypes is not null && answerSubject is not null && !UserInfoDecision.HasAny(context.Principal, profileTypes))
+            {
+                foreach (var type in ProfileClaimTypes.Distinct(StringComparer.Ordinal))
+                {
+                    if (identity.HasClaim(claim => claim.Type == type))
+                        continue;
+                    if (claims.FirstOrDefault(claim => claim.Type == type && !string.IsNullOrWhiteSpace(claim.Value)) is { } found)
+                        identity.AddClaim(new Claim(type, found.Value));
+                }
             }
         }
         catch (UserInfoUnavailableException)
@@ -110,7 +159,7 @@ internal sealed class UserInfoClaimsEnricher(
         using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
 
-        using var response = await http.SendAsync(request, cancellationToken);
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
 
         if (!response.IsSuccessStatusCode)
         {
@@ -118,9 +167,36 @@ internal sealed class UserInfoClaimsEnricher(
             throw new UserInfoUnavailableException();
         }
 
-        var claims = ClaimsJsonFlattener.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+        var claims = ClaimsJsonFlattener.Parse(await ReadCappedAsync(response.Content, cancellationToken));
 
         return [.. claims.Select(claim => new UserInfoClaim(claim.Type, claim.Value))];
+    }
+
+    /// <summary>
+    /// Reads at most <see cref="MaxUserInfoBytes"/>, decompressed, so a hostile or broken endpoint can't fill memory.
+    /// Too large is treated as unavailable, which is not cached.
+    /// </summary>
+    private async Task<string> ReadCappedAsync(HttpContent content, CancellationToken cancellationToken)
+    {
+        if (content.Headers.ContentLength > MaxUserInfoBytes)
+        {
+            _logger.LogWarning("userinfo answered with more than {Limit} bytes; deciding on the token's own claims.", MaxUserInfoBytes);
+            throw new UserInfoUnavailableException();
+        }
+
+        await using var stream = await content.ReadAsStreamAsync(cancellationToken);
+        var buffer = new byte[MaxUserInfoBytes + 1];
+        var total = 0;
+        int read;
+        while (total < buffer.Length && (read = await stream.ReadAsync(buffer.AsMemory(total), cancellationToken)) > 0)
+            total += read;
+        if (total > MaxUserInfoBytes)
+        {
+            _logger.LogWarning("userinfo answered with more than {Limit} bytes; deciding on the token's own claims.", MaxUserInfoBytes);
+            throw new UserInfoUnavailableException();
+        }
+
+        return Encoding.UTF8.GetString(buffer, 0, total);
     }
 
     /// <summary>

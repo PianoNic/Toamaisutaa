@@ -27,7 +27,8 @@ Everything binds from the `Oidc` section.
 | `Oidc:ClockSkew` | `00:00:30` | Leeway on expiry. JwtBearer's own default is five minutes, which is also five more minutes a revoked token lives |
 | `Oidc:NameClaim` | `name` | |
 | `Oidc:RoleClaim` | `roles` | Set to `groups` for Pocket ID, Authentik and Entra |
-| `Oidc:FetchClaimsFromUserInfo` | `true` | Reads roles from userinfo when the access token omits them, and only roles |
+| `Oidc:FetchClaimsFromUserInfo` | `true` | Reads roles from userinfo when the access token omits them |
+| `Oidc:FetchProfileFromUserInfo` | `true` | Also reads the standard profile claims from userinfo when the token carries none |
 | `Oidc:UserInfoCacheDuration` | `00:05:00` | Cached per subject and grant, per issuer and audience |
 | `Oidc:ShareUserInfoCacheAcrossInstances` | `false` | Lets the userinfo cache use your `IDistributedCache` as a second level |
 | `Oidc:Scope` | `openid profile email roles` | Served to the client |
@@ -63,8 +64,18 @@ single group - and merges the role claim from it. Only that: anything else useri
 profile attribute the user edits, and a `toa_2fa_at` or `amr` among them would vouch for a second
 factor the provider never checked.
 
-A userinfo endpoint that is down logs a warning and lets the token's own claims decide. It never
-turns a valid login into a 500.
+## A profile the token does not carry
+
+The same providers often keep the profile out of the access token too, which would leave a provisioned
+account without a name. When the token carries none of the username, email or name claims (the
+provisioning claim names), userinfo is asked for those as well, and the profile claims are merged:
+the three, plus `picture`, `email_verified`, `given_name` and `family_name`, only where the token has
+none of that type. Unlike roles, the profile is only taken from an answer whose `sub` names the
+token's subject; an answer about anybody else is not used at all. Set `Oidc:FetchProfileFromUserInfo`
+to `false` to keep userinfo to roles.
+
+A userinfo endpoint that is down, or answers with more than 64 KB, logs a warning and lets the token's
+own claims decide. It never turns a valid login into a 500.
 
 Results are cached per subject and grant (the token's scopes and client) for
 `Oidc:UserInfoCacheDuration`, because userinfo answers per grant; a token that names no scopes is

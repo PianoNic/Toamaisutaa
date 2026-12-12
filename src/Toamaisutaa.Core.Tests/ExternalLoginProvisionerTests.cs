@@ -110,6 +110,34 @@ public class ExternalLoginProvisionerTests
     }
 
     [Test]
+    public async Task ATokenThatStopsCarryingTheProfileErasesNothing()
+    {
+        var (provisioner, store, _) = Build();
+        await provisioner.ProvisionAsync(Principal());
+
+        // The issuer moved its profile claims out of the access token: only sub and iss arrive.
+        var user = await provisioner.ProvisionAsync(ClaimsPrincipals.With(("sub", "abc-123"), ("iss", "https://id.example.com")));
+
+        await Assert.That(store.ProfileUpdates).IsEqualTo(0);
+        await Assert.That(user.UserName).IsEqualTo("pianonic");
+        await Assert.That(user.Email).IsEqualTo("nic@example.com");
+        await Assert.That(user.DisplayName).IsEqualTo("Niclas");
+    }
+
+    [Test]
+    public async Task EveryRequestModeWritesTheStoredValuesBackForClaimsTheTokenLeftOut()
+    {
+        var (provisioner, _, _) = Build(ProfileSyncMode.EveryRequest);
+        await provisioner.ProvisionAsync(Principal());
+
+        var user = await provisioner.ProvisionAsync(ClaimsPrincipals.With(("sub", "abc-123"), ("iss", "https://id.example.com"), ("name", "Nic")));
+
+        await Assert.That(user.DisplayName).IsEqualTo("Nic");
+        await Assert.That(user.UserName).IsEqualTo("pianonic");
+        await Assert.That(user.Email).IsEqualTo("nic@example.com");
+    }
+
+    [Test]
     public async Task EveryRequestModeWritesEveryTime()
     {
         var (provisioner, store, _) = Build(ProfileSyncMode.EveryRequest);

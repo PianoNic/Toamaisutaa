@@ -241,6 +241,91 @@ public class UserInfoCacheTests
         await Assert.That(Roles(context)).IsEquivalentTo(new[] { "staff" });
     }
 
+    [Test]
+    public async Task A_token_without_a_profile_gets_it_from_userinfo_but_nothing_that_vouches()
+    {
+        var userInfo = new CountingUserInfo(
+            """{"sub":"sub-1","name":"Ada Lovelace","preferred_username":"ada","email":"ada@example.com","picture":"https://example.com/ada.png","amr":"mfa","toa_stamp":"forged"}""");
+        userInfo.Release.SetResult();
+        var context = Context("sub-1");
+
+        await Enricher(userInfo).EnrichAsync(context);
+
+        await Assert.That(context.Principal!.FindFirst("name")?.Value).IsEqualTo("Ada Lovelace");
+        await Assert.That(context.Principal!.FindFirst("preferred_username")?.Value).IsEqualTo("ada");
+        await Assert.That(context.Principal!.FindFirst("email")?.Value).IsEqualTo("ada@example.com");
+        await Assert.That(context.Principal!.FindFirst("picture")?.Value).IsEqualTo("https://example.com/ada.png");
+        await Assert.That(context.Principal!.FindFirst("amr")).IsNull();
+        await Assert.That(context.Principal!.FindFirst("toa_stamp")).IsNull();
+    }
+
+    [Test]
+    public async Task An_answer_about_somebody_else_is_not_used_at_all()
+    {
+        var userInfo = new CountingUserInfo("""{"sub":"mallory","name":"Mallory","roles":["admin"]}""");
+        userInfo.Release.SetResult();
+        var context = Context("sub-1");
+
+        await Enricher(userInfo).EnrichAsync(context);
+
+        await Assert.That(context.Principal!.FindFirst("name")).IsNull();
+        await Assert.That(Roles(context)).IsEmpty();
+    }
+
+    [Test]
+    public async Task An_answer_without_a_subject_gives_roles_but_no_profile()
+    {
+        var userInfo = new CountingUserInfo("""{"name":"Somebody","roles":["admin"]}""");
+        userInfo.Release.SetResult();
+        var context = Context("sub-1");
+
+        await Enricher(userInfo).EnrichAsync(context);
+
+        await Assert.That(Roles(context)).IsEquivalentTo(["admin"]);
+        await Assert.That(context.Principal!.FindFirst("name")).IsNull();
+    }
+
+    [Test]
+    public async Task A_token_that_already_has_roles_and_a_profile_is_not_looked_up()
+    {
+        var userInfo = new CountingUserInfo("""{"sub":"sub-1","name":"Other"}""");
+        userInfo.Release.SetResult();
+        var context = Context("sub-1");
+        var identity = (ClaimsIdentity)context.Principal!.Identity!;
+        identity.AddClaim(new Claim("roles", "staff"));
+        identity.AddClaim(new Claim("preferred_username", "ada"));
+
+        await Enricher(userInfo).EnrichAsync(context);
+
+        await Assert.That(userInfo.Calls).IsEqualTo(0);
+        await Assert.That(context.Principal!.FindFirst("name")).IsNull();
+    }
+
+    [Test]
+    public async Task With_profile_fetching_off_a_token_with_roles_is_not_looked_up()
+    {
+        var userInfo = new CountingUserInfo("""{"sub":"sub-1","name":"Ada"}""");
+        userInfo.Release.SetResult();
+        var context = Context("sub-1");
+        ((ClaimsIdentity)context.Principal!.Identity!).AddClaim(new Claim("roles", "staff"));
+
+        await Enricher(userInfo, settings: new ToamaisutaaOidcOptions { FetchProfileFromUserInfo = false }).EnrichAsync(context);
+
+        await Assert.That(userInfo.Calls).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task An_oversized_answer_is_not_read_and_the_token_stands_on_its_own()
+    {
+        var userInfo = new CountingUserInfo($$"""{"sub":"sub-1","name":"{{new string('a', UserInfoClaimsEnricher.MaxUserInfoBytes)}}"}""");
+        userInfo.Release.SetResult();
+        var context = Context("sub-1");
+
+        await Enricher(userInfo).EnrichAsync(context);
+
+        await Assert.That(context.Principal!.FindFirst("name")).IsNull();
+    }
+
     private static UserInfoClaimsEnricher Enricher(
         HttpMessageHandler handler,
         IDistributedCache? distributed = null,
@@ -260,6 +345,7 @@ public class UserInfoCacheTests
         return new UserInfoClaimsEnricher(
             Options.Create(settings ?? new ToamaisutaaOidcOptions()),
             Options.Create(new ToamaisutaaLocalLoginOptions()),
+            Options.Create(new ToamaisutaaProvisioningOptions()),
             new OneHandlerFactory(handler),
             cache,
             NullLoggerFactory.Instance);

@@ -124,7 +124,7 @@ internal sealed class ExternalLoginProvisioner(
                 var user = linkedUser!;
 
                 if (decision.ProfileNeedsUpdate)
-                    await userStore.UpdateProfileAsync(user, profile, cancellationToken);
+                    await userStore.UpdateProfileAsync(user, ProfileComparer.KeepStored(user, profile), cancellationToken);
 
                 if (ShouldStampSignIn(login!, settings.ProfileSyncMode, settings.SignInStampInterval))
                     await externalLoginStore.RecordSignInAsync(login!.Id, cancellationToken);
@@ -141,7 +141,7 @@ internal sealed class ExternalLoginProvisioner(
                     ?? throw new InvalidOperationException($"A LinkExisting decision named user {userId}, which does not exist.");
 
                 if (decision.ProfileNeedsUpdate)
-                    await userStore.UpdateProfileAsync(user, profile, cancellationToken);
+                    await userStore.UpdateProfileAsync(user, ProfileComparer.KeepStored(user, profile), cancellationToken);
 
                 await externalLoginStore.LinkAsync(user.Id, providerKey, profile, cancellationToken);
                 return user;
