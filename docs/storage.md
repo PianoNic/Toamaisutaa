@@ -205,6 +205,12 @@ person with accounts at two identity providers is two rows, legitimately sharing
 | `OnChange` | **Default.** Write only when a mapped claim actually differs |
 | `EveryRequest` | Write on every request |
 
+A claim the token leaves out never erases what the row already has, in any mode: the stored value is
+kept and written back unchanged. An issuer that moves its profile out of the access token, or a
+userinfo endpoint that is down, therefore costs nothing. Only a claim that arrives replaces the stored
+value. The display-name fallback (the handle or the address when there is no name claim) fills an
+empty display name but never replaces a real one.
+
 `OnChange` avoids a write per request. It also handles the first-sign-in race: two concurrent requests for a never-seen subject both try to create, the unique index rejects one, and
 it re-reads rather than throwing.
 
