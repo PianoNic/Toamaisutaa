@@ -84,9 +84,15 @@ public static class ToamaisutaaPasswordEndpointExtensions
             .WithSummary("Exchanges a refresh token for a new pair, rotating it.")
             .WithDescription(
                 "Presenting a token that has already been rotated revokes the whole family, and "
-                + "every trusted device with it.")
+                + "every trusted device with it.\n\n"
+                + "With `LocalLogin:RefreshTokenCookie:Enabled` on, the body may be empty and the token is read "
+                + "from the cookie, which needs the `LocalLogin:RefreshTokenCookie:CsrfHeaderName` header "
+                + "(`X-Requested-With` by default): **400** without it, **403** on a request the browser marks "
+                + "cross-site. A refused cookie is expired.")
             .Produces<TokenResponse>()
-            .Produces<ErrorResponse>(StatusCodes.Status401Unauthorized);
+            .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
+            .Produces<ErrorResponse>(StatusCodes.Status401Unauthorized)
+            .Produces<ErrorResponse>(StatusCodes.Status403Forbidden);
 
         group.MapPost("/logout", LogoutAsync)
             .AllowAnonymous()
@@ -94,8 +100,11 @@ public static class ToamaisutaaPasswordEndpointExtensions
             .WithSummary("Revokes the presented refresh token's family.")
             .WithDescription(
                 "Always 204. Whether that token existed is not the caller's business. Trusted "
-                + "devices are deliberately left alone - signing out is not a security event.")
-            .Produces(StatusCodes.Status204NoContent);
+                + "devices are deliberately left alone - signing out is not a security event.\n\n"
+                + "With `LocalLogin:RefreshTokenCookie:Enabled` on, the cookie is read and expired; presenting it "
+                + "without the CSRF header is a **400** and signs nobody out.")
+            .Produces(StatusCodes.Status204NoContent)
+            .Produces<ErrorResponse>(StatusCodes.Status400BadRequest);
 
         // Not mapped at all when self-registration is off, rather than mapped and answering 403.
         if (options.AllowSelfRegistration)
@@ -485,20 +494,43 @@ public static class ToamaisutaaPasswordEndpointExtensions
         bool recoveryCodesRunningLow,
         TrustedDeviceToken? trustedDevice,
         int statusCode) =>
-        Results.Json(
-            new TokenResponse
-            {
-                AccessToken = tokens.AccessToken,
-                RefreshToken = tokens.RefreshToken,
-                ExpiresIn = tokens.ExpiresIn,
-                TokenType = tokens.TokenType,
+        new TokenPairResult(tokens, recoveryCodesRunningLow, trustedDevice, statusCode);
 
-                // True or absent, never false: clients read it as truthy.
-                RecoveryCodesRunningLow = recoveryCodesRunningLow ? true : null,
-                DeviceToken = trustedDevice?.Token,
-                DeviceExpiresIn = trustedDevice?.ExpiresIn,
-            },
-            statusCode: statusCode);
+    /// <summary>
+    /// Every token pair leaves through here, so the cookie transport cannot be forgotten by one endpoint
+    /// and leave a refresh token in a body a script can read.
+    /// </summary>
+    private sealed class TokenPairResult(
+        TokenPair tokens,
+        bool recoveryCodesRunningLow,
+        TrustedDeviceToken? trustedDevice,
+        int statusCode) : IResult
+    {
+        public Task ExecuteAsync(HttpContext httpContext)
+        {
+            var inCookie = RefreshTokenCookie.Enabled(httpContext);
+            if (inCookie)
+                RefreshTokenCookie.Append(httpContext, tokens.RefreshToken);
+
+            // A response carrying a credential is never one a shared cache may keep.
+            httpContext.Response.Headers.CacheControl = "no-store";
+
+            return Results.Json(
+                new TokenResponse
+                {
+                    AccessToken = tokens.AccessToken,
+                    RefreshToken = inCookie ? null : tokens.RefreshToken,
+                    ExpiresIn = tokens.ExpiresIn,
+                    TokenType = tokens.TokenType,
+
+                    // True or absent, never false: clients read it as truthy.
+                    RecoveryCodesRunningLow = recoveryCodesRunningLow ? true : null,
+                    DeviceToken = trustedDevice?.Token,
+                    DeviceExpiresIn = trustedDevice?.ExpiresIn,
+                },
+                statusCode: statusCode).ExecuteAsync(httpContext);
+        }
+    }
 
     internal static IResult EmailVerificationRequired(EmailVerificationChallenge challenge, int statusCode) =>
         Results.Json(
@@ -618,26 +650,48 @@ public static class ToamaisutaaPasswordEndpointExtensions
         };
     }
 
+    // Nullable, so a cookie client may send no body at all.
     private static async Task<IResult> RefreshAsync(
-        RefreshRequest request,
+        RefreshRequest? request,
+        HttpContext context,
         IPasswordSignInService signIn,
         CancellationToken cancellationToken)
     {
-        if (request is null || string.IsNullOrEmpty(request.RefreshToken))
+        var presented = RefreshTokenCookie.Read(context, request?.RefreshToken);
+        if (presented.Refusal is not null)
+            return presented.Refusal;
+
+        if (string.IsNullOrEmpty(presented.Token))
             return SignInFailed();
 
-        var result = await signIn.RefreshAsync(request.RefreshToken, cancellationToken);
+        var result = await signIn.RefreshAsync(presented.Token, cancellationToken);
+        if (result.Succeeded)
+            return SignInSucceeded(result);
 
-        return result.Succeeded ? SignInSucceeded(result) : SignInFailed();
+        // A refused cookie is dead weight, and keeping it would send every later startup through the same refusal.
+        if (presented.FromCookie)
+            RefreshTokenCookie.Expire(context);
+
+        return SignInFailed();
     }
 
     private static async Task<IResult> LogoutAsync(
-        LogoutRequest request,
+        LogoutRequest? request,
+        HttpContext context,
         IPasswordSignInService signIn,
         CancellationToken cancellationToken)
     {
-        if (request is not null && !string.IsNullOrEmpty(request.RefreshToken))
-            await signIn.SignOutAsync(request.RefreshToken, cancellationToken);
+        var presented = RefreshTokenCookie.Read(context, request?.RefreshToken);
+
+        // Refused rather than a quiet 204, so a client that forgot the header learns it signed nobody out.
+        if (presented.Refusal is not null)
+            return presented.Refusal;
+
+        if (!string.IsNullOrEmpty(presented.Token))
+            await signIn.SignOutAsync(presented.Token, cancellationToken);
+
+        if (RefreshTokenCookie.Enabled(context))
+            RefreshTokenCookie.Expire(context);
 
         return Results.NoContent();
     }
