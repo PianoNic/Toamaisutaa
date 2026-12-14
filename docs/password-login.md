@@ -477,6 +477,11 @@ hands you - rather than expecting to construct one.
 | `LocalLogin:RefreshTokenLifetime` | `14.00:00:00` | |
 | `LocalLogin:RefreshTokenAbsoluteLifetime` | `90.00:00:00` | How long a rotating chain may live |
 | `LocalLogin:RefreshTokenReuseGracePeriod` | `00:00:00` | How long a rotated token still stands in for an unused replacement |
+| `LocalLogin:RefreshTokenCookie:Enabled` | `false` | Carries the refresh token in an `HttpOnly` cookie instead of the body. See [the refresh token in a cookie](/spa#the-refresh-token-in-a-cookie) |
+| `LocalLogin:RefreshTokenCookie:Name` | `__Secure-toa_refresh` | |
+| `LocalLogin:RefreshTokenCookie:Path` | `EndpointPrefix` | Must cover `/refresh` and `/logout`, checked at startup |
+| `LocalLogin:RefreshTokenCookie:SameSite` | `Strict` | `Strict` or `Lax` |
+| `LocalLogin:RefreshTokenCookie:CsrfHeaderName` | `X-Requested-With` | Required, with any value, on a request that presents the cookie |
 | `LocalLogin:Pbkdf2Iterations` | `600000` | Startup floor; `50000000` is the ceiling a stored row may name |
 | `LocalLogin:SaltSizeBytes` / `HashSizeBytes` | `16` / `32` | Startup floor; `HashSizeBytes` has a ceiling of `1024` |
 | `LocalLogin:Pepper` / `PepperVersion` / `RetiredPeppers` | none / `1` / empty | See [password hashing](/password-hashing#a-pepper-is-available-and-off-by-default) |

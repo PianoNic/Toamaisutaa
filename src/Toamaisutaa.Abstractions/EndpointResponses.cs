@@ -15,8 +15,13 @@ public sealed record TokenResponse
     [JsonPropertyName("access_token")]
     public required string AccessToken { get; init; }
 
+    /// <summary>
+    /// Absent when <c>LocalLogin:RefreshTokenCookie:Enabled</c> is on: the token travels in the
+    /// <c>HttpOnly</c> cookie instead.
+    /// </summary>
     [JsonPropertyName("refresh_token")]
-    public required string RefreshToken { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RefreshToken { get; init; }
 
     /// <summary>Seconds until <see cref="AccessToken"/> expires.</summary>
     [JsonPropertyName("expires_in")]

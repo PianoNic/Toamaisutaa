@@ -32,6 +32,43 @@ Keeping the access token in a JavaScript variable and nothing else is a real opt
 call `/auth/refresh` with the cookie your server holds and you are signed in again before the first
 render finishes.
 
+### The refresh token in a cookie
+
+The package sets that cookie itself when `LocalLogin:RefreshTokenCookie:Enabled` is on:
+
+```json
+{ "LocalLogin": { "RefreshTokenCookie": { "Enabled": true } } }
+```
+
+- Every response that issues a token pair - sign-in, a second factor, refresh, registration, a magic
+  link, a passkey, an invitation - sets `__Secure-toa_refresh` as `HttpOnly; Secure; SameSite=Strict`,
+  with no `Domain` (host-only) and `Path` set to `LocalLogin:EndpointPrefix`. `refresh_token` is left
+  out of the body.
+- `/auth/refresh` and `/auth/logout` read the cookie when the body carries no token. A request
+  presenting it must carry `X-Requested-With` with any value: **400** without it, and **403** when the
+  browser marks the request `Sec-Fetch-Site: cross-site`. A cross-site form cannot set a header, and a
+  cross-origin script cannot without passing a CORS preflight, so `SameSite=Strict` is not the only line.
+- A refused refresh and every sign-out expire the cookie.
+- A body token is still accepted, so a client that kept one in storage before the switch exchanges it
+  once and drops its copy - nobody has to sign in again.
+
+Keep the access token in memory and get a new one on every load:
+
+```js
+const response = await fetch('/auth/refresh', {
+  method: 'POST',
+  headers: { 'x-requested-with': 'fetch' },
+  credentials: 'same-origin',
+})
+if (response.ok) signedIn(await response.json())   // access_token, expires_in - no refresh_token
+```
+
+The single-flight below still matters, across tabs too: the cookie is shared by every tab, and two
+tabs refreshing at once present the same token. A `navigator.locks` lock around the refresh is enough,
+and `LocalLogin:RefreshTokenReuseGracePeriod` covers the reload that loses an answer mid-flight.
+
+The device token is not moved into a cookie by this setting: it still arrives in the body.
+
 ## Signing in has two success shapes
 
 `/auth/login` answers 200 with tokens **or** 200 with a two-factor challenge and no tokens - see
@@ -263,7 +300,7 @@ how to serve your own fields from it.
 
 - [ ] Branch on `two_factor_required`, not on the presence of `access_token`.
 - [ ] Refresh is single-flight.
-- [ ] The refresh token is not in `localStorage`.
+- [ ] The refresh token is not in `localStorage` - `LocalLogin:RefreshTokenCookie:Enabled` does that for you.
 - [ ] The device token is not in `localStorage`.
 - [ ] The rotated `device_token` is stored on **every** sign-in, not just the first.
 - [ ] The access token is refreshed after confirming, disabling, or regenerating recovery codes.

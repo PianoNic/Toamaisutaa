@@ -28,6 +28,7 @@ internal sealed class PasswordLoginStartupCheck(
         CheckLengths(settings, problems);
         CheckNat64Prefixes(settings, problems);
         CheckSharedNetworks(settings, problems);
+        CheckRefreshTokenCookie(settings, problems);
 
         if (problems.Count > 0)
             throw StartupProblems.Refusal("Toamaisutaa password login is registered but not usable:", problems);
@@ -39,6 +40,34 @@ internal sealed class PasswordLoginStartupCheck(
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    private static void CheckRefreshTokenCookie(ToamaisutaaLocalLoginOptions settings, List<string> problems)
+    {
+        var cookie = settings.RefreshTokenCookie;
+        if (!cookie.Enabled)
+            return;
+
+        if (string.IsNullOrWhiteSpace(cookie.Name))
+            problems.Add("LocalLogin:RefreshTokenCookie:Name is empty. Leave it unset for __Secure-toa_refresh, or name the cookie.");
+
+        if (string.IsNullOrWhiteSpace(cookie.CsrfHeaderName))
+        {
+            problems.Add(
+                "LocalLogin:RefreshTokenCookie:CsrfHeaderName is empty. Without a required header, a forged cross-site "
+                + "request could present the cookie. Leave it unset for X-Requested-With.");
+        }
+
+        // The cookie has to reach both /refresh and /logout, which a narrower or unrelated path would not.
+        var path = string.IsNullOrEmpty(cookie.Path) ? settings.EndpointPrefix : cookie.Path;
+        var prefix = settings.EndpointPrefix.TrimEnd('/') + "/";
+
+        if (!path.StartsWith('/') || !prefix.StartsWith(path.TrimEnd('/') + "/", StringComparison.Ordinal))
+        {
+            problems.Add(
+                $"LocalLogin:RefreshTokenCookie:Path is '{path}', which does not cover {settings.EndpointPrefix}/refresh and "
+                + $"{settings.EndpointPrefix}/logout. Leave it unset to use LocalLogin:EndpointPrefix.");
+        }
+    }
 
     private static void CheckNat64Prefixes(ToamaisutaaLocalLoginOptions settings, List<string> problems)
     {

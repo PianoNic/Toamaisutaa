@@ -6,9 +6,14 @@ namespace Toamaisutaa.Abstractions;
 /// </summary>
 public sealed record LoginRequest(string Identifier, string Password, string? DeviceToken = null);
 
-public sealed record RefreshRequest(string RefreshToken);
+/// <summary>
+/// <see cref="RefreshToken"/> may be left out when <c>LocalLogin:RefreshTokenCookie:Enabled</c> is on and the
+/// cookie carries it.
+/// </summary>
+public sealed record RefreshRequest(string? RefreshToken = null);
 
-public sealed record LogoutRequest(string RefreshToken);
+/// <inheritdoc cref="RefreshRequest"/>
+public sealed record LogoutRequest(string? RefreshToken = null);
 
 public sealed record RegisterRequest(string UserName, string? Email, string Password);
 

@@ -234,6 +234,12 @@ public sealed class ToamaisutaaLocalLoginOptions
     public IpAddressStorage IpAddressStorage { get; set; } = IpAddressStorage.None;
 
     public ToamaisutaaRateLimitOptions RateLimit { get; set; } = new();
+
+    /// <summary>
+    /// Off by default. Moves the refresh token out of the response body into an <c>HttpOnly</c> cookie,
+    /// for a browser client that must not hold it where a script can read it.
+    /// </summary>
+    public ToamaisutaaRefreshTokenCookieOptions RefreshTokenCookie { get; set; } = new();
 }
 
 /// <summary>
